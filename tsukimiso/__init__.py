@@ -1,10 +1,11 @@
 from .context import TkmArguments
-from .trainer import TkmTrainer
+from .trainer import TkmTrainer, TkmPtTrainer
 from .datasets import FedDatasetsClassification
 
 
 __all__ = [
     "TkmArguments",
     "TkmTrainer",
+    "TkmPtTrainer",
     "FedDatasetsClassification",
 ]

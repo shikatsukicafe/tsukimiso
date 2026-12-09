@@ -1,12 +1,12 @@
+import io
 import websocket
 import torch
 import uuid
 from torch import nn
 from torch.utils.data import DataLoader
 from torch.optim import Optimizer
-from opacus.optimizers.optimizer import DPOptimizer
 from logging import getLogger
-from abc import ABCMeta, abstractmethod
+from abc import ABCMeta, abstractmethod, ABC
 from opacus import PrivacyEngine
 from opacus.accountants.utils import get_noise_multiplier
 from opacus.utils.batch_memory_manager import BatchMemoryManager
@@ -16,9 +16,88 @@ from tsukimiso.pb import TkmParams
 
 
 class TkmTrainer(metaclass=ABCMeta):
+    def __init__(self, args: TkmArguments, model: nn.Module):
+        self._model = model
+        self._client_id = str(uuid.uuid4())
+        self._device = args.device
+        self._round = 0
+        self._comm_round = args.round
+        self._repo_name = args.repo_name
+        self._server_url = args.server_url
+        self._batch_size = args.batch_size
+        self._dp_on = args.dp
+        self._ws = None
+
+    def connect(self):
+        ws_target_url = "ws://%s/ws" % self.server_url
+        self._ws = websocket.create_connection(ws_target_url)
+        self.hello()
+
+    @property
+    def model(self) -> nn.Module:
+        return self._model
+
+    @abstractmethod
+    def run(self):
+        pass
+
+    @property
+    def repo_name(self) -> str:
+        return self._repo_name
+
+    @property
+    def server_url(self) -> str:
+        return self._server_url
+
+    @property
+    def client_id(self) -> str:
+        return self._client_id
+
+    @property
+    def device(self):
+        return self._device
+
+    @property
+    def round(self) -> int:
+        return self._round
+
+    @torch.no_grad()
+    def hello(self) -> None:
+        # send hello
+        msg = TkmParams()
+        msg.op = "hello"
+        self._ws.send(msg.SerializeToString(), websocket.ABNF.OPCODE_BINARY)
+
+    @torch.no_grad()
+    def update(self) -> None:
+        # send update
+        msg = TkmParams()
+        msg.op = "update"
+        msg.id = self._client_id
+        msg.params = self.update_pt2st()
+        self._ws.send(msg.SerializeToString(), websocket.ABNF.OPCODE_BINARY)
+
+        # get aggregated model
+        message = self._ws.recv()
+        msg.ParseFromString(message)
+        self.update_st2pt(msg.params)
+
+        self._round += 1
+
+    def update_pt2st(self) -> bytes:
+        state_dict = self.model.cpu().state_dict()
+        return save(state_dict)
+
+    def update_st2pt(self, buf: bytes) -> None:
+        state_dict = load(buf)
+        self.model.load_state_dict(state_dict)
+        self.model.to(self.device)
+
+
+class TkmPtTrainer(TkmTrainer):
     def __init__(self, args: TkmArguments, model: nn.Module, optimizer: Optimizer, loss_func: nn.Module,
                  train_dataloader: DataLoader, valid_dataloader: DataLoader):
-        """ Tsukimiso trainer
+        """ Tsukimiso trainer for PyTorch format
 
         Args:
             args: args on TkmArguments
@@ -28,19 +107,10 @@ class TkmTrainer(metaclass=ABCMeta):
             train_dataloader: train dataloader in PyTorch format
             valid_dataloader: valid dataloader in PyTorch format
         """
-        self._logger = getLogger("TkmTrainer")
-        self._client_id = str(uuid.uuid4())
-        self._device = args.device
-        self._round = 0
-        self._comm_round = args.round
-        self._repo_name = args.repo_name
-        self._server_url = args.server_url
-        self._loss_func = loss_func
-        self._batch_size = args.batch_size
-        self._dp_on = args.dp
-
-        self._model = model
+        super().__init__(args, model)
+        self._logger = getLogger("TkmPtTrainer")
         self._optimizer = optimizer
+        self._loss_func = loss_func
         self._train_dataloader = train_dataloader
         self._valid_dataloader = valid_dataloader
 
@@ -62,16 +132,9 @@ class TkmTrainer(metaclass=ABCMeta):
                 max_grad_norm=1.0,
             )
 
-        ws_target_url = "ws://%s/ws" % self.server_url
-        self._ws = websocket.create_connection(ws_target_url)
-        self.hello()
+        self.connect()
 
     def run(self):
-        """ Tsukimiso trainer run
-
-        Returns: None
-
-        """
         self.model.to(self.device)
 
         for _ in range(self._comm_round):
@@ -103,32 +166,12 @@ class TkmTrainer(metaclass=ABCMeta):
         pass
 
     @property
-    def model(self) -> nn.Module:
-        return self._model
-
-    @property
-    def optimizer(self) -> torch.optim.Optimizer|DPOptimizer:
+    def optimizer(self) -> torch.optim.Optimizer:
         return self._optimizer
 
     @property
     def loss_func(self) -> nn.Module:
         return self._loss_func
-
-    @property
-    def repo_name(self) -> str:
-        return self._repo_name
-
-    @property
-    def server_url(self) -> str:
-        return self._server_url
-
-    @property
-    def client_id(self) -> str:
-        return self._client_id
-
-    @property
-    def device(self):
-        return self._device
 
     @property
     def train_dataloader(self) -> DataLoader:
@@ -137,62 +180,3 @@ class TkmTrainer(metaclass=ABCMeta):
     @property
     def valid_dataloader(self) -> DataLoader:
         return self._valid_dataloader
-
-    @property
-    def round(self) -> int:
-        return self._round
-
-    @torch.no_grad()
-    def hello(self) -> None:
-        """ send hello message to Tsukimiso server
-
-        Returns: None
-
-        """
-        # send hello
-        msg = TkmParams()
-        msg.op = "hello"
-        self._ws.send(msg.SerializeToString(), websocket.ABNF.OPCODE_BINARY)
-
-    @torch.no_grad()
-    def update(self) -> None:
-        """ send update message to Tsukimiso server
-
-        Returns: None
-
-        """
-        # send update
-        msg = TkmParams()
-        msg.op = "update"
-        msg.id = self._client_id
-        msg.params = self.update_pt2st()
-        self._ws.send(msg.SerializeToString(), websocket.ABNF.OPCODE_BINARY)
-
-        # get aggregated model
-        message = self._ws.recv()
-        msg.ParseFromString(message)
-        self.update_st2pt(msg.params)
-
-        self._round += 1
-
-    def update_pt2st(self) -> bytes:
-        """ update PyTorch model to safetensors
-
-        Returns: model parameters in safetensors format
-
-        """
-        state_dict = self.model.cpu().state_dict()
-        return save(state_dict)
-
-    def update_st2pt(self, buf: bytes) -> None:
-        """ update safetensors model to PyTorch model
-
-        Args:
-            buf: safetensors object(bytes)
-
-        Returns: None (Expand directly into a class object)
-
-        """
-        state_dict = load(buf)
-        self.model.load_state_dict(state_dict)
-        self.model.to(self.device)

@@ -6,7 +6,7 @@ from torchvision import datasets
 from torchvision.transforms import ToTensor
 from logging import basicConfig, getLogger
 from multiprocessing import Process, set_start_method, get_start_method
-from tsukimiso import FedDatasetsClassification, TkmArguments, TkmTrainer
+from tsukimiso import FedDatasetsClassification, TkmArguments, TkmPtTrainer
 from model import ResNet18
 
 formatter = '%(asctime)s [%(name)s] %(levelname)s :  %(message)s'
@@ -14,7 +14,7 @@ basicConfig(level=logging.INFO, format=formatter)
 logger = getLogger("CIFAR10-Trainer")
 
 
-class Cifar10Trainer(TkmTrainer):
+class Cifar10Trainer(TkmPtTrainer):
     def train(self)-> dict:
         """ training on 1round
 
