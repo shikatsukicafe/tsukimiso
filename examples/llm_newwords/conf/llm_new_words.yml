@@ -1,0 +1,13 @@
+# common
+repo_name: "llm_new_words"
+server_url: "localhost:9200"
+random_seed: 0
+worker_num: 3
+log_output_path: "./log"
+device: "cuda"
+ws_max_size: 10737418240
+
+# train
+round: 10
+batch_size: 2
+inner_loop: 1

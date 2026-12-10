@@ -6,7 +6,8 @@ from torchvision import datasets
 from torchvision.transforms import ToTensor
 from logging import basicConfig, getLogger
 from multiprocessing import Process, set_start_method, get_start_method
-from tsukimiso import FedDatasetsClassification, TkmArguments, TkmPtTrainer
+from tsukimiso import FedDatasetsClassification, TkmArguments
+from tsukimiso.trainer.pt import TkmPtTrainer
 from model import ResNet18
 
 formatter = '%(asctime)s [%(name)s] %(levelname)s :  %(message)s'
